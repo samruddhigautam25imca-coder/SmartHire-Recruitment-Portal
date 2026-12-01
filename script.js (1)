@@ -1,0 +1,2504 @@
+
+// ==========================================
+// SMARTHIRE - DAY 17
+// Dashboard Analytics + Recent Applications
+// Supabase Connected Version
+// ==========================================
+
+
+// 1. SUPABASE CONNECTION
+
+const SUPABASE_URL = "https://tahyaqcokcgxnnhxihad.supabase.co";
+const SUPABASE_KEY = "sb_publishable_HAIR_L9SdZSkSOAgjU2DgQ_yRshbipV";
+
+const db = window.supabase.createClient(
+  SUPABASE_URL,
+  SUPABASE_KEY
+);
+
+
+// 2. HTML ELEMENTS
+
+const authScreen = document.getElementById("authScreen");
+const appLayout = document.getElementById("appLayout");
+const authForm = document.getElementById("authForm");
+const authEmail = document.getElementById("authEmail");
+const authPassword = document.getElementById("authPassword");
+const authSubmit = document.getElementById("authSubmit");
+const authMessage = document.getElementById("authMessage");
+const loginTab = document.getElementById("loginTab");
+const signupTab = document.getElementById("signupTab");
+const logoutButton = document.getElementById("logoutButton");
+const profileEmail = document.getElementById("profileEmail");
+const forgotPasswordLink = document.getElementById("forgotPasswordLink");
+
+const pageTitle = document.getElementById("pageTitle");
+const pageContent = document.getElementById("pageContent");
+
+const sidebar = document.getElementById("sidebar");
+const menuToggle = document.getElementById("menuToggle");
+const sidebarOverlay = document.getElementById("sidebarOverlay");
+
+
+// 3. APP DATA
+
+const data = {
+  candidates: [],
+  jobs: [],
+  applications: [],
+  interviews: [],
+  notifications: []
+};
+
+let currentPage = "dashboard";
+let searchText = "";
+let statusFilter = "all";
+let sortOrder = "az";
+
+let authMode = "login";
+let activeUserId = null;
+let currentUser = null;
+let isRecoveryMode = window.location.hash.includes("type=recovery");
+let recoveryPanel = null;
+let notificationBell = null;
+let notificationBadge = null;
+
+
+// 4. PAGE SETTINGS
+
+const settings = {
+  candidates: {
+    title: "Candidate Management",
+    description: "Manage and track candidate profiles.",
+    button: "Add Candidate",
+    columns: ["name", "email", "skills", "status"]
+  },
+  jobs: {
+    title: "Job Management",
+    description: "Create and manage available job openings.",
+    button: "Add Job",
+    columns: ["title", "company", "location", "status"]
+  },
+  applications: {
+    title: "Application Management",
+    description: "Track applications and their current status.",
+    button: "Add Application",
+    columns: ["candidate", "job", "date", "status"]
+  },
+  interviews: {
+    title: "Interview Management",
+    description: "Schedule and manage candidate interviews.",
+    button: "Schedule Interview",
+    columns: ["candidate", "job", "date", "mode", "status"]
+  }
+};
+
+
+// 5. HELPERS
+
+function escapeHTML(value) {
+  return String(value ?? "").replace(/[&<>"']/g, character => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#039;"
+  })[character]);
+}
+
+function showMessage(message, isError = false) {
+  authMessage.textContent = message;
+  authMessage.style.color = isError ? "#dc2626" : "#16a34a";
+}
+
+function getToday() {
+  const now = new Date();
+
+  return new Date(now.getTime() - now.getTimezoneOffset() * 60000)
+    .toISOString().slice(0, 10);
+}
+
+function getStatusClass(status) {
+  return String(status || "").toLowerCase().replace(/\s+/g, "-");
+}
+
+function formatDate(value) {
+  if (!value) return "-";
+
+  const date = new Date(value);
+
+  return Number.isNaN(date.getTime())
+    ? String(value)
+    : date.toLocaleDateString("en-IN");
+}
+
+function formatDateTime(value) {
+  if (!value) return "-";
+
+  const date = new Date(value);
+
+  return Number.isNaN(date.getTime())
+    ? String(value)
+    : date.toLocaleString("en-IN");
+}
+
+function getDateInputValue(value) {
+  return value ? String(value).slice(0, 10) : "";
+}
+
+function getProfileName() {
+  return currentUser?.user_metadata?.full_name ||
+    currentUser?.email?.split("@")[0] ||
+    "User";
+}
+
+function updateSidebarProfile() {
+  const name = getProfileName();
+
+  profileEmail.textContent = name;
+
+  const avatar = document.querySelector(".profile-avatar");
+
+  if (avatar) {
+    avatar.textContent = name.charAt(0).toUpperCase();
+  }
+}
+
+
+// 6. AUTH SCREEN
+
+function showAuthScreen() {
+  authScreen.hidden = false;
+  appLayout.hidden = true;
+
+  authScreen.style.display = "flex";
+  appLayout.style.display = "none";
+}
+
+function showAppScreen() {
+  authScreen.hidden = true;
+  appLayout.hidden = false;
+
+  authScreen.style.display = "none";
+  appLayout.style.display = "flex";
+}
+
+
+// 7. LOGIN / SIGNUP TABS
+
+function setAuthMode(mode) {
+  authMode = mode;
+
+  loginTab.classList.toggle("active", mode === "login");
+  signupTab.classList.toggle("active", mode === "signup");
+
+  authSubmit.textContent =
+    mode === "login" ? "Login" : "Create Account";
+
+  authPassword.autocomplete =
+    mode === "login" ? "current-password" : "new-password";
+
+  showMessage("");
+}
+
+loginTab.addEventListener("click", () => setAuthMode("login"));
+signupTab.addEventListener("click", () => setAuthMode("signup"));
+
+
+// 8. LOGIN AND SIGNUP
+
+authForm.addEventListener("submit", async event => {
+  event.preventDefault();
+
+  const email = authEmail.value.trim();
+  const password = authPassword.value;
+
+  if (!email || !password) {
+    showMessage("Enter your email and password.", true);
+    return;
+  }
+
+  authSubmit.disabled = true;
+  authSubmit.textContent = "Please wait...";
+
+  try {
+    if (authMode === "signup") {
+      const { data: result, error } = await db.auth.signUp({
+        email,
+        password
+      });
+
+      if (error) throw error;
+
+      if (result.session) {
+        await enterApp(result.session);
+      } else {
+        showMessage(
+          "Account created! Confirm your email, then login."
+        );
+      }
+    } else {
+      const { data: result, error } =
+        await db.auth.signInWithPassword({
+          email,
+          password
+        });
+
+      if (error) throw error;
+
+      await enterApp(result.session);
+    }
+  } catch (error) {
+    showMessage(error.message, true);
+  } finally {
+    authSubmit.disabled = false;
+
+    authSubmit.textContent =
+      authMode === "login" ? "Login" : "Create Account";
+  }
+});
+
+
+// 9. FORGOT PASSWORD
+
+if (forgotPasswordLink) {
+  forgotPasswordLink.addEventListener("click", async event => {
+    event.preventDefault();
+
+    const email = authEmail.value.trim();
+
+    if (!email) {
+      showMessage(
+        "Please enter your registered email first.",
+        true
+      );
+
+      authEmail.focus();
+      return;
+    }
+
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      showMessage("Please enter a valid email address.", true);
+      return;
+    }
+
+    forgotPasswordLink.style.pointerEvents = "none";
+
+    showMessage("Sending password reset email...");
+
+    try {
+      const redirectURL =
+        window.location.origin + window.location.pathname;
+
+      const { error } = await db.auth.resetPasswordForEmail(
+        email,
+        {
+          redirectTo: redirectURL
+        }
+      );
+
+      if (error) throw error;
+
+      showMessage(
+        "If this email is registered, a password reset link will be sent. Check your inbox."
+      );
+    } catch (error) {
+      showMessage(error.message, true);
+    } finally {
+      forgotPasswordLink.style.pointerEvents = "auto";
+    }
+  });
+}
+
+
+// 10. SHOW RESET PASSWORD FORM
+
+function showRecoveryForm() {
+  isRecoveryMode = true;
+
+  showAuthScreen();
+
+  authForm.hidden = true;
+  loginTab.hidden = true;
+  signupTab.hidden = true;
+
+  if (forgotPasswordLink) {
+    forgotPasswordLink.hidden = true;
+  }
+
+  if (recoveryPanel) {
+    recoveryPanel.remove();
+  }
+
+  recoveryPanel = document.createElement("div");
+
+  recoveryPanel.style.cssText = `
+    width:100%;
+    max-width:420px;
+    margin:20px auto;
+    padding:25px;
+    background:white;
+    border-radius:16px;
+    box-shadow:0 8px 30px rgba(0,0,0,0.08);
+    box-sizing:border-box;
+  `;
+
+  recoveryPanel.innerHTML = `
+    <h2 style="color:#6257e8; margin-top:0;">
+      Reset Your Password
+    </h2>
+
+    <p style="color:#64748b;">
+      Enter your new password below.
+    </p>
+
+    <form id="recoveryForm" style="display:grid; gap:12px;">
+
+      <label>New Password</label>
+
+      <input
+        id="recoveryPassword"
+        type="password"
+        minlength="6"
+        autocomplete="new-password"
+        placeholder="Enter new password"
+        required
+        style="
+          width:100%;
+          box-sizing:border-box;
+          padding:13px;
+          border:1px solid #ddd;
+          border-radius:8px;
+        "
+      >
+
+      <label>Confirm New Password</label>
+
+      <input
+        id="recoveryConfirmPassword"
+        type="password"
+        minlength="6"
+        autocomplete="new-password"
+        placeholder="Confirm new password"
+        required
+        style="
+          width:100%;
+          box-sizing:border-box;
+          padding:13px;
+          border:1px solid #ddd;
+          border-radius:8px;
+        "
+      >
+
+      <button
+        id="recoverySubmit"
+        type="submit"
+        style="
+          padding:13px;
+          border:0;
+          border-radius:8px;
+          background:#6257e8;
+          color:white;
+          font-weight:700;
+          cursor:pointer;
+        "
+      >
+        Update Password
+      </button>
+
+      <p id="recoveryMessage"
+        style="font-weight:600; color:#6257e8;">
+      </p>
+
+    </form>
+  `;
+
+  authScreen.appendChild(recoveryPanel);
+
+  document.getElementById("recoveryForm")
+    .addEventListener("submit", async event => {
+
+      event.preventDefault();
+
+      const password =
+        document.getElementById("recoveryPassword").value;
+
+      const confirmPassword =
+        document.getElementById("recoveryConfirmPassword").value;
+
+      const message =
+        document.getElementById("recoveryMessage");
+
+      const button =
+        document.getElementById("recoverySubmit");
+
+      if (password.length < 6) {
+        message.style.color = "#dc2626";
+
+        message.textContent =
+          "Password must contain at least 6 characters.";
+
+        return;
+      }
+
+      if (password !== confirmPassword) {
+        message.style.color = "#dc2626";
+        message.textContent = "Passwords do not match.";
+        return;
+      }
+
+      button.disabled = true;
+      button.textContent = "Updating...";
+
+      try {
+        const { error } = await db.auth.updateUser({
+          password: password
+        });
+
+        if (error) throw error;
+
+        message.style.color = "#15956b";
+
+        message.textContent =
+          "Password updated successfully! Please login again.";
+
+        isRecoveryMode = false;
+
+        await db.auth.signOut();
+
+        recoveryPanel.remove();
+        recoveryPanel = null;
+
+        authForm.hidden = false;
+        loginTab.hidden = false;
+        signupTab.hidden = false;
+
+        if (forgotPasswordLink) {
+          forgotPasswordLink.hidden = false;
+        }
+
+        setAuthMode("login");
+        authPassword.value = "";
+
+        showAuthScreen();
+
+        showMessage(
+          "Password updated! Login with your new password."
+        );
+
+      } catch (error) {
+        message.style.color = "#dc2626";
+        message.textContent = error.message;
+
+        button.disabled = false;
+        button.textContent = "Update Password";
+      }
+    });
+}
+
+
+// 11. NOTIFICATION BELL
+
+function createNotificationBell() {
+  if (notificationBell) return;
+
+  notificationBell = document.createElement("button");
+
+  notificationBell.type = "button";
+  notificationBell.id = "notificationBell";
+
+  notificationBell.style.cssText = `
+    position:relative;
+    display:inline-flex;
+    align-items:center;
+    justify-content:center;
+    gap:7px;
+    padding:10px 14px;
+    margin-left:12px;
+    border:1px solid #e5e7eb;
+    border-radius:12px;
+    background:#ffffff;
+    color:#6257e8;
+    font-size:19px;
+    cursor:pointer;
+    z-index:10;
+  `;
+
+  notificationBell.innerHTML = `
+    <span>🔔</span>
+    <span style="font-size:13px;">Notifications</span>
+    <span
+      id="notificationBadge"
+      style="
+        display:none;
+        min-width:19px;
+        height:19px;
+        padding:0 5px;
+        box-sizing:border-box;
+        border-radius:20px;
+        background:#ef4444;
+        color:white;
+        font-size:11px;
+        font-weight:700;
+        align-items:center;
+        justify-content:center;
+      "
+    >0</span>
+  `;
+
+  notificationBell.addEventListener("click", () => {
+    showPage("notifications");
+  });
+
+  const titleContainer = pageTitle.parentElement;
+
+  if (titleContainer) {
+    titleContainer.appendChild(notificationBell);
+  } else {
+    document.body.appendChild(notificationBell);
+  }
+
+  notificationBadge =
+    document.getElementById("notificationBadge");
+}
+
+
+// 12. UPDATE UNREAD COUNTER
+
+function updateNotificationBell() {
+  if (!notificationBell) {
+    createNotificationBell();
+  }
+
+  const unreadCount = data.notifications.filter(
+    item => !item.is_read
+  ).length;
+
+  if (!notificationBadge) {
+    notificationBadge =
+      document.getElementById("notificationBadge");
+  }
+
+  if (!notificationBadge) return;
+
+  notificationBadge.textContent =
+    unreadCount > 99 ? "99+" : unreadCount;
+
+  notificationBadge.style.display =
+    unreadCount > 0 ? "inline-flex" : "none";
+
+  notificationBell.title =
+    unreadCount + " unread notifications";
+}
+
+
+// 13. LOAD NOTIFICATIONS
+
+async function loadNotifications() {
+  if (!activeUserId) return false;
+
+  try {
+    const { data: result, error } = await db
+      .from("notifications")
+      .select("*")
+      .order("created_at", { ascending: false });
+
+    if (error) throw error;
+
+    data.notifications = result || [];
+
+    updateNotificationBell();
+
+    return true;
+
+  } catch (error) {
+    console.error("Notification loading error:", error);
+    return false;
+  }
+}
+
+
+// 14. CREATE NOTIFICATION
+
+async function createNotification(title, message, type) {
+  if (!activeUserId) return;
+
+  try {
+    const { error } = await db
+      .from("notifications")
+      .insert({
+        title: title,
+        message: message,
+        type: type,
+        is_read: false
+      });
+
+    if (error) throw error;
+
+    await loadNotifications();
+
+  } catch (error) {
+    console.error("Notification creation error:", error);
+  }
+}
+
+
+// 15. NOTIFICATION PAGE
+
+function renderNotifications() {
+  const notifications = data.notifications || [];
+
+  const unreadCount = notifications.filter(
+    item => !item.is_read
+  ).length;
+
+  const notificationCards = notifications.map(item => `
+    <article style="
+      display:flex;
+      align-items:flex-start;
+      justify-content:space-between;
+      gap:12px;
+      padding:17px;
+      margin-bottom:12px;
+      border:1px solid #e9e8f5;
+      border-radius:13px;
+      background:${item.is_read ? "#ffffff" : "#f4f2ff"};
+    ">
+
+      <div style="flex:1; min-width:0;">
+
+        <div style="
+          display:flex;
+          align-items:center;
+          gap:8px;
+          flex-wrap:wrap;
+        ">
+
+          <strong style="color:#24213a;">
+            ${escapeHTML(item.title)}
+          </strong>
+
+          ${item.is_read ? "" : `
+            <span style="
+              padding:3px 8px;
+              border-radius:20px;
+              background:#6257e8;
+              color:white;
+              font-size:10px;
+              font-weight:700;
+            ">NEW</span>
+          `}
+
+        </div>
+
+        <p style="
+          color:#64748b;
+          font-size:14px;
+          margin:8px 0;
+          overflow-wrap:anywhere;
+        ">
+          ${escapeHTML(item.message)}
+        </p>
+
+        <small style="color:#94a3b8;">
+          ${escapeHTML(formatDateTime(item.created_at))}
+        </small>
+
+      </div>
+
+      <div style="flex-shrink:0;">
+        ${item.is_read ? `
+          <span style="
+            color:#15956b;
+            font-size:12px;
+            font-weight:700;
+          ">Read</span>
+        ` : `
+          <button
+            class="action-button"
+            data-action="mark-read"
+            data-id="${escapeHTML(item.id)}"
+          >
+            Mark Read
+          </button>
+        `}
+      </div>
+
+    </article>
+  `).join("");
+
+  return `
+    <div class="page-toolbar">
+
+      <div>
+        <h3>Notifications</h3>
+        <p>
+          You have ${unreadCount} unread notification(s).
+        </p>
+      </div>
+
+      <div class="toolbar-actions">
+
+        <button
+          class="primary-button"
+          data-action="refresh-notifications"
+        >
+          Refresh
+        </button>
+
+        <button
+          class="primary-button"
+          data-action="mark-all-read"
+          ${unreadCount === 0 ? "disabled" : ""}
+        >
+          Mark All Read
+        </button>
+
+      </div>
+
+    </div>
+
+    <section class="panel">
+
+      <div class="panel-heading">
+        <div>
+          <h3>Recent Activity</h3>
+          <p>Your SmartHire updates appear here.</p>
+        </div>
+      </div>
+
+      <div style="margin-top:15px;">
+
+        ${notificationCards || `
+          <div class="empty-state" style="padding:35px 15px;">
+            <div style="font-size:35px;">🔔</div>
+            <h3>No notifications yet</h3>
+            <p>
+              Add a candidate, job or application to receive
+              your first notification.
+            </p>
+          </div>
+        `}
+
+      </div>
+
+    </section>
+  `;
+}
+
+
+// 16. MARK ONE NOTIFICATION READ
+
+async function markNotificationRead(id) {
+  try {
+    const { error } = await db
+      .from("notifications")
+      .update({ is_read: true })
+      .eq("id", id);
+
+    if (error) throw error;
+
+    await loadNotifications();
+    showPage("notifications");
+
+  } catch (error) {
+    alert("Could not update notification: " + error.message);
+  }
+}
+
+
+// 17. MARK ALL NOTIFICATIONS READ
+
+async function markAllNotificationsRead() {
+  try {
+    const { error } = await db
+      .from("notifications")
+      .update({ is_read: true })
+      .eq("is_read", false);
+
+    if (error) throw error;
+
+    await loadNotifications();
+    showPage("notifications");
+
+  } catch (error) {
+    alert("Could not update notifications: " + error.message);
+  }
+}
+
+
+// 18. ENTER APP
+
+async function enterApp(session) {
+  if (!session || isRecoveryMode) {
+    showAuthScreen();
+    return;
+  }
+
+  currentUser = session.user;
+  activeUserId = session.user.id;
+
+  updateSidebarProfile();
+  showAppScreen();
+
+  createNotificationBell();
+
+  await loadData();
+
+  showPage("dashboard");
+}
+
+
+// 19. LOAD DATABASE
+
+async function loadData() {
+  try {
+    const results = await Promise.all([
+      db.from("candidates").select("*")
+        .order("created_at", { ascending: false }),
+
+      db.from("jobs").select("*")
+        .order("created_at", { ascending: false }),
+
+      db.from("applications").select("*")
+        .order("applied_at", { ascending: false }),
+
+      db.from("interviews").select("*")
+        .order("created_at", { ascending: false })
+    ]);
+
+    const tableNames = [
+      "candidates",
+      "jobs",
+      "applications",
+      "interviews"
+    ];
+
+    results.forEach((result, index) => {
+      if (result.error) throw result.error;
+
+      data[tableNames[index]] = result.data || [];
+    });
+
+    await loadNotifications();
+
+    return true;
+
+  } catch (error) {
+    console.error("Database error:", error);
+
+    pageContent.innerHTML = `
+      <div class="panel">
+        <h3>Database Error</h3>
+        <p>${escapeHTML(error.message)}</p>
+        <button class="primary-button" data-action="retry">
+          Retry
+        </button>
+      </div>
+    `;
+
+    return false;
+  }
+}
+
+
+// 20. SESSION CHECK
+
+async function checkLogin() {
+  showAuthScreen();
+
+  if (isRecoveryMode) {
+    showRecoveryForm();
+    return;
+  }
+
+  try {
+    const { data: result, error } = await db.auth.getSession();
+
+    if (error) throw error;
+
+    if (result.session && !isRecoveryMode) {
+      await enterApp(result.session);
+    }
+
+  } catch (error) {
+    showMessage(error.message, true);
+  }
+}
+
+
+// 21. AUTH STATE LISTENER
+
+db.auth.onAuthStateChange((event, session) => {
+
+  if (event === "PASSWORD_RECOVERY") {
+    setTimeout(() => showRecoveryForm(), 0);
+    return;
+  }
+
+  if (event === "SIGNED_OUT") {
+    activeUserId = null;
+    currentUser = null;
+
+    data.notifications = [];
+    updateNotificationBell();
+
+    if (!isRecoveryMode) {
+      showAuthScreen();
+    }
+  }
+
+  if (event === "USER_UPDATED" && session) {
+    currentUser = session.user;
+
+    updateSidebarProfile();
+
+    if (currentPage === "profile") {
+      showPage("profile");
+    }
+  }
+
+  if (event === "SIGNED_IN" && session && !isRecoveryMode) {
+    if (activeUserId !== session.user.id) {
+      setTimeout(() => enterApp(session), 0);
+    }
+  }
+});
+
+
+// 22. LOGOUT
+
+logoutButton.addEventListener("click", async () => {
+  if (!confirm("Are you sure you want to logout?")) return;
+
+  const { error } = await db.auth.signOut();
+
+  if (error) {
+    alert(error.message);
+    return;
+  }
+
+  activeUserId = null;
+  currentUser = null;
+  data.notifications = [];
+
+  updateNotificationBell();
+
+  showAuthScreen();
+  setAuthMode("login");
+
+  authEmail.value = "";
+  authPassword.value = "";
+
+  showMessage("Logged out successfully!");
+});
+
+
+// 23. RECORD HELPERS
+
+function getCandidateName(id) {
+  const item = data.candidates.find(record => record.id === id);
+
+  return item ? item.name : "Unknown Candidate";
+}
+
+function getJobTitle(id) {
+  const item = data.jobs.find(record => record.id === id);
+
+  return item ? item.title : "Unknown Job";
+}
+
+function getApplicationDetails(id) {
+  const item = data.applications.find(record => record.id === id);
+
+  if (!item) {
+    return {
+      candidate: "Unknown Candidate",
+      job: "Unknown Job"
+    };
+  }
+
+  return {
+    candidate: getCandidateName(item.candidate_id),
+    job: getJobTitle(item.job_id)
+  };
+}
+
+function getDisplayRecords(page) {
+  if (page === "applications") {
+    return data.applications.map(item => ({
+      ...item,
+      candidate: getCandidateName(item.candidate_id),
+      job: getJobTitle(item.job_id),
+      date: formatDate(item.applied_at)
+    }));
+  }
+
+  if (page === "interviews") {
+    return data.interviews.map(item => {
+      const details = getApplicationDetails(item.application_id);
+
+      return {
+        ...item,
+        candidate: details.candidate,
+        job: details.job,
+        date: formatDate(item.interview_date),
+        mode: item.interview_type
+      };
+    });
+  }
+
+  return data[page] || [];
+}
+
+
+// 24. DAY 17 DASHBOARD ANALYTICS
+
+function renderDashboard() {
+
+  // Main counts
+
+  const candidateCount = data.candidates.length;
+
+  const jobCount = data.jobs.length;
+
+  const activeJobCount = data.jobs.filter(item =>
+    String(item.status || "").toLowerCase() === "active"
+  ).length;
+
+  const applicationCount = data.applications.length;
+
+  const shortlistedCount = data.candidates.filter(item =>
+    String(item.status || "").toLowerCase() === "shortlisted"
+  ).length;
+
+  const interviewCount = data.interviews.filter(item =>
+    String(item.status || "").toLowerCase() === "scheduled"
+  ).length;
+
+  const selectedCount = data.applications.filter(item =>
+    String(item.status || "").toLowerCase() === "selected"
+  ).length;
+
+  const selectionRate = applicationCount
+    ? Math.round(selectedCount / applicationCount * 100)
+    : 0;
+
+
+  // Recent applications
+
+  const recentApplications = [...data.applications]
+    .sort((a, b) => {
+      return new Date(b.applied_at || 0) -
+        new Date(a.applied_at || 0);
+    })
+    .slice(0, 5);
+
+
+  const recentApplicationRows = recentApplications.map(item => {
+
+    const candidateName = getCandidateName(item.candidate_id);
+    const jobTitle = getJobTitle(item.job_id);
+
+    return `
+      <tr>
+        <td>${escapeHTML(candidateName)}</td>
+        <td>${escapeHTML(jobTitle)}</td>
+        <td>${escapeHTML(formatDate(item.applied_at))}</td>
+        <td>
+          <span class="status ${getStatusClass(item.status)}">
+            ${escapeHTML(item.status || "Pending")}
+          </span>
+        </td>
+      </tr>
+    `;
+  }).join("");
+
+
+  return `
+    <section class="welcome-section">
+      <p class="welcome-tag">WELCOME BACK</p>
+
+      <h1>Welcome to SmartHire! ✦</h1>
+
+      <p class="welcome-text">
+        Here's what's happening with your recruitment today.
+      </p>
+    </section>
+
+
+    <div class="section-heading">
+      <div>
+        <h3>Recruitment Overview</h3>
+        <p>Track your hiring performance at a glance.</p>
+      </div>
+    </div>
+
+
+    <!-- ANALYTICS CARDS -->
+
+    <section class="stats-grid">
+
+      <article class="stat-card">
+        <div class="stat-icon purple">♙</div>
+        <p>Total Candidates</p>
+        <h2>${candidateCount}</h2>
+        <span class="stat-note">Candidate profiles</span>
+      </article>
+
+
+      <article class="stat-card">
+        <div class="stat-icon blue">▤</div>
+        <p>Total Jobs</p>
+        <h2>${jobCount}</h2>
+        <span class="stat-note">
+          ${activeJobCount} active jobs
+        </span>
+      </article>
+
+
+      <article class="stat-card">
+        <div class="stat-icon orange">▣</div>
+        <p>Total Applications</p>
+        <h2>${applicationCount}</h2>
+        <span class="stat-note">Received applications</span>
+      </article>
+
+
+      <article class="stat-card">
+        <div class="stat-icon green">✓</div>
+        <p>Shortlisted Candidates</p>
+        <h2>${shortlistedCount}</h2>
+        <span class="stat-note">Candidates shortlisted</span>
+      </article>
+
+    </section>
+
+
+    <!-- SECONDARY ANALYTICS -->
+
+    <section class="stats-grid" style="margin-top:15px;">
+
+      <article class="stat-card">
+        <div class="stat-icon purple">◷</div>
+        <p>Scheduled Interviews</p>
+        <h2>${interviewCount}</h2>
+        <span class="stat-note">Upcoming interviews</span>
+      </article>
+
+
+      <article class="stat-card">
+        <div class="stat-icon green">★</div>
+        <p>Selected Applications</p>
+        <h2>${selectedCount}</h2>
+        <span class="stat-note">Successful selections</span>
+      </article>
+
+    </section>
+
+
+    <!-- CHARTS AND SUMMARY -->
+
+    <section class="content-grid">
+
+      <article class="panel">
+
+        <div class="panel-heading">
+          <div>
+            <h3>Recruitment Analytics</h3>
+            <p>Application status overview</p>
+          </div>
+        </div>
+
+        <div class="chart">
+          ${makeChartRow("Pending", "pending")}
+          ${makeChartRow("Shortlisted", "shortlisted")}
+          ${makeChartRow("Rejected", "rejected")}
+          ${makeChartRow("Selected", "selected")}
+        </div>
+
+      </article>
+
+
+      <article class="panel">
+
+        <div class="panel-heading">
+          <div>
+            <h3>Hiring Summary</h3>
+            <p>Current recruitment results</p>
+          </div>
+        </div>
+
+        <div class="selection-number">
+          ${selectionRate}<span>%</span>
+        </div>
+
+        <p class="summary-description">
+          Selection rate
+        </p>
+
+        <div class="summary-divider"></div>
+
+        <div class="summary-row">
+          <span>Selected applications</span>
+          <strong>${selectedCount}</strong>
+        </div>
+
+        <div class="summary-row">
+          <span>Total applications</span>
+          <strong>${applicationCount}</strong>
+        </div>
+
+        <div class="summary-row">
+          <span>Active jobs</span>
+          <strong>${activeJobCount}</strong>
+        </div>
+
+        <div class="summary-row">
+          <span>Shortlisted candidates</span>
+          <strong>${shortlistedCount}</strong>
+        </div>
+
+      </article>
+
+    </section>
+
+
+    <!-- RECENT APPLICATIONS -->
+
+    <section class="panel" style="margin-bottom:18px;">
+
+      <div class="panel-heading">
+
+        <div>
+          <h3>Recent Applications</h3>
+          <p>Latest five applications received.</p>
+        </div>
+
+        <button
+          class="primary-button"
+          data-goto="applications"
+        >
+          View All
+        </button>
+
+      </div>
+
+
+      <div class="table-wrap" style="margin-top:15px;">
+
+        <table>
+
+          <thead>
+            <tr>
+              <th>Candidate</th>
+              <th>Job</th>
+              <th>Application Date</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+
+          <tbody>
+
+            ${recentApplicationRows || `
+              <tr>
+                <td colspan="4" class="empty-state">
+                  No applications available yet.
+                </td>
+              </tr>
+            `}
+
+          </tbody>
+
+        </table>
+
+      </div>
+
+    </section>
+
+
+    <!-- QUICK ACCESS -->
+
+    <section class="panel">
+
+      <div class="panel-heading">
+        <div>
+          <h3>Quick Access</h3>
+          <p>Open a recruitment section.</p>
+        </div>
+      </div>
+
+      <div class="toolbar-actions">
+
+        <button class="primary-button" data-goto="candidates">
+          Candidates
+        </button>
+
+        <button class="primary-button" data-goto="jobs">
+          Jobs
+        </button>
+
+        <button class="primary-button" data-goto="applications">
+          Applications
+        </button>
+
+        <button class="primary-button" data-goto="interviews">
+          Interviews
+        </button>
+
+      </div>
+
+    </section>
+  `;
+}
+
+
+// 25. APPLICATION CHART ROW
+
+function makeChartRow(status, className) {
+
+  const count = data.applications.filter(item =>
+    String(item.status || "").toLowerCase() === status.toLowerCase()
+  ).length;
+
+  const total = Math.max(data.applications.length, 1);
+
+  const width = Math.round(count / total * 100);
+
+  return `
+    <div class="chart-row">
+
+      <span>${status}</span>
+
+      <div class="chart-track">
+        <div
+          class="chart-fill ${className}"
+          style="width:${width}%"
+        ></div>
+      </div>
+
+      <strong>${count}</strong>
+
+    </div>
+  `;
+}
+
+
+// 26. ADVANCED MANAGEMENT PAGE
+// Search + Status Filter + Sorting
+
+function renderManagementPage(page) {
+
+  const config = settings[page];
+  const records = getDisplayRecords(page);
+
+  const statusMap = new Map();
+
+  records.forEach(record => {
+
+    const originalStatus = String(record.status || "").trim();
+
+    if (originalStatus) {
+      const key = originalStatus.toLowerCase();
+
+      if (!statusMap.has(key)) {
+        statusMap.set(key, originalStatus);
+      }
+    }
+  });
+
+  const availableStatuses = Array.from(statusMap.values())
+    .sort((a, b) => a.localeCompare(b));
+
+
+  // Search records
+
+  let filtered = records.filter(record => {
+
+    const searchableText = config.columns
+      .map(column => String(record[column] ?? ""))
+      .join(" ")
+      .toLowerCase();
+
+    const matchesSearch =
+      searchableText.includes(searchText.toLowerCase());
+
+    const recordStatus =
+      String(record.status || "").toLowerCase();
+
+    const matchesStatus =
+      statusFilter === "all" ||
+      recordStatus === statusFilter.toLowerCase();
+
+    return matchesSearch && matchesStatus;
+  });
+
+
+  // Sort records A-Z or Z-A
+
+  const sortColumn = config.columns[0];
+
+  filtered.sort((a, b) => {
+
+    const firstValue = String(a[sortColumn] ?? "");
+    const secondValue = String(b[sortColumn] ?? "");
+
+    const comparison = firstValue.localeCompare(
+      secondValue,
+      undefined,
+      {
+        sensitivity: "base",
+        numeric: true
+      }
+    );
+
+    return sortOrder === "za" ? -comparison : comparison;
+  });
+
+
+  // Create table rows
+
+  const rows = filtered.map(record => {
+
+    const cells = config.columns.map(column => {
+
+      const value = escapeHTML(record[column]);
+
+      if (column === "status") {
+        return `
+          <td>
+            <span class="status ${getStatusClass(record.status)}">
+              ${value}
+            </span>
+          </td>
+        `;
+      }
+
+      return `<td>${value}</td>`;
+
+    }).join("");
+
+    return `
+      <tr>
+
+        ${cells}
+
+        <td>
+
+          <button
+            class="action-button"
+            data-action="edit"
+            data-id="${escapeHTML(record.id)}"
+          >
+            Edit
+          </button>
+
+          <button
+            class="action-button delete"
+            data-action="delete"
+            data-id="${escapeHTML(record.id)}"
+          >
+            Delete
+          </button>
+
+        </td>
+
+      </tr>
+    `;
+  }).join("");
+
+
+  // Management page UI
+
+  return `
+    <div class="page-toolbar">
+
+      <div>
+        <h3>${config.title}</h3>
+        <p>${config.description}</p>
+      </div>
+
+      <div
+        class="toolbar-actions"
+        style="
+          display:flex;
+          flex-wrap:wrap;
+          gap:10px;
+          width:100%;
+          align-items:center;
+        "
+      >
+
+        <input
+          type="search"
+          class="search-input"
+          id="searchInput"
+          placeholder="Search ${escapeHTML(page)}..."
+          value="${escapeHTML(searchText)}"
+          style="
+            flex:1;
+            min-width:140px;
+            box-sizing:border-box;
+          "
+        >
+
+        <select
+          id="statusFilter"
+          class="search-input"
+          style="
+            flex:1;
+            min-width:130px;
+            box-sizing:border-box;
+          "
+        >
+
+          <option value="all">All Statuses</option>
+
+          ${availableStatuses.map(status => `
+            <option
+              value="${escapeHTML(status)}"
+              ${statusFilter.toLowerCase() === status.toLowerCase()
+                ? "selected"
+                : ""}
+            >
+              ${escapeHTML(status)}
+            </option>
+          `).join("")}
+
+        </select>
+
+
+        <select
+          id="sortOrder"
+          class="search-input"
+          style="
+            flex:1;
+            min-width:120px;
+            box-sizing:border-box;
+          "
+        >
+
+          <option value="az" ${sortOrder === "az" ? "selected" : ""}>
+            Sort A-Z
+          </option>
+
+          <option value="za" ${sortOrder === "za" ? "selected" : ""}>
+            Sort Z-A
+          </option>
+
+        </select>
+
+
+        <button class="primary-button" data-action="add">
+          ${config.button}
+        </button>
+
+      </div>
+
+    </div>
+
+
+    <div class="panel" style="margin-bottom:15px;">
+      <p style="margin:0; color:#64748b; font-size:13px;">
+        Showing <strong>${filtered.length}</strong>
+        of <strong>${records.length}</strong> records
+      </p>
+    </div>
+
+
+    <div class="table-wrap">
+
+      <table>
+
+        <thead>
+          <tr>
+
+            ${config.columns.map(column => `
+              <th>
+                ${column.charAt(0).toUpperCase() + column.slice(1)}
+              </th>
+            `).join("")}
+
+            <th>Actions</th>
+
+          </tr>
+        </thead>
+
+        <tbody>
+
+          ${rows || `
+            <tr>
+              <td
+                colspan="${config.columns.length + 1}"
+                class="empty-state"
+              >
+                No records found. Try changing your search or filters.
+              </td>
+            </tr>
+          `}
+
+        </tbody>
+
+      </table>
+
+    </div>
+  `;
+}
+
+
+// 27. PROFILE PAGE
+
+function renderProfile() {
+
+  const name = getProfileName();
+  const email = currentUser?.email || "";
+
+  return `
+    <div class="page-toolbar">
+      <div>
+        <h3>My Profile</h3>
+        <p>Manage your personal account information.</p>
+      </div>
+    </div>
+
+
+    <div class="settings-card">
+
+      <div style="text-align:center; padding:15px;">
+
+        <div style="
+          width:75px;
+          height:75px;
+          margin:0 auto 12px;
+          border-radius:50%;
+          display:grid;
+          place-items:center;
+          background:#eeedff;
+          color:#6257e8;
+          font-size:30px;
+          font-weight:800;
+        ">
+          ${escapeHTML(name.charAt(0).toUpperCase())}
+        </div>
+
+        <h2>${escapeHTML(name)}</h2>
+        <p>${escapeHTML(email)}</p>
+
+      </div>
+
+
+      <hr style="
+        margin:20px 0;
+        border:0;
+        border-top:1px solid #edf0f5;
+      ">
+
+
+      <h3>Personal Information</h3>
+
+      <form
+        id="profileForm"
+        style="display:grid; gap:12px; margin-top:15px;"
+      >
+
+        <label>Full Name</label>
+
+        <input
+          class="form-input"
+          id="profileNameInput"
+          type="text"
+          maxlength="60"
+          value="${escapeHTML(name)}"
+          placeholder="Enter your name"
+          required
+        >
+
+        <label>Email Address</label>
+
+        <input
+          class="form-input"
+          type="email"
+          value="${escapeHTML(email)}"
+          disabled
+        >
+
+        <button class="primary-button" type="submit">
+          Save Profile
+        </button>
+
+      </form>
+
+
+      <hr style="
+        margin:25px 0;
+        border:0;
+        border-top:1px solid #edf0f5;
+      ">
+
+
+      <h3>Change Password</h3>
+
+      <form
+        id="passwordForm"
+        style="display:grid; gap:12px; margin-top:15px;"
+      >
+
+        <label>New Password</label>
+
+        <input
+          class="form-input"
+          id="newPassword"
+          type="password"
+          minlength="6"
+          placeholder="Enter new password"
+          required
+        >
+
+        <label>Confirm New Password</label>
+
+        <input
+          class="form-input"
+          id="confirmPassword"
+          type="password"
+          minlength="6"
+          placeholder="Confirm new password"
+          required
+        >
+
+        <button class="primary-button" type="submit">
+          Update Password
+        </button>
+
+      </form>
+
+
+      <p
+        id="profileMessage"
+        style="margin-top:15px; font-weight:600; color:#6257e8;"
+      ></p>
+
+    </div>
+  `;
+}
+
+
+// 28. SAVE PROFILE
+
+pageContent.addEventListener("submit", async event => {
+
+  if (event.target.id !== "profileForm") return;
+
+  event.preventDefault();
+
+  const name =
+    document.getElementById("profileNameInput").value.trim();
+
+  const message =
+    document.getElementById("profileMessage");
+
+  if (!name) {
+    message.textContent = "Please enter your name.";
+    return;
+  }
+
+  const button = event.target.querySelector("button");
+
+  button.disabled = true;
+  button.textContent = "Saving...";
+
+  try {
+
+    const { data: result, error } = await db.auth.updateUser({
+      data: {
+        full_name: name
+      }
+    });
+
+    if (error) throw error;
+
+    currentUser = result.user;
+
+    updateSidebarProfile();
+
+    message.style.color = "#15956b";
+    message.textContent = "Profile updated successfully!";
+
+    showPage("profile");
+
+  } catch (error) {
+
+    message.style.color = "#dc2626";
+    message.textContent = error.message;
+
+    button.disabled = false;
+    button.textContent = "Save Profile";
+  }
+});
+
+
+// 29. CHANGE PASSWORD
+
+pageContent.addEventListener("submit", async event => {
+
+  if (event.target.id !== "passwordForm") return;
+
+  event.preventDefault();
+
+  const password =
+    document.getElementById("newPassword").value;
+
+  const confirmPassword =
+    document.getElementById("confirmPassword").value;
+
+  const message =
+    document.getElementById("profileMessage");
+
+  if (password.length < 6) {
+    message.style.color = "#dc2626";
+
+    message.textContent =
+      "Password must contain at least 6 characters.";
+
+    return;
+  }
+
+  if (password !== confirmPassword) {
+    message.style.color = "#dc2626";
+    message.textContent = "Passwords do not match.";
+    return;
+  }
+
+  const button = event.target.querySelector("button");
+
+  button.disabled = true;
+  button.textContent = "Updating...";
+
+  try {
+
+    const { error } = await db.auth.updateUser({
+      password: password
+    });
+
+    if (error) throw error;
+
+    message.style.color = "#15956b";
+    message.textContent = "Password updated successfully!";
+
+    event.target.reset();
+
+  } catch (error) {
+
+    message.style.color = "#dc2626";
+    message.textContent = error.message;
+
+  } finally {
+
+    button.disabled = false;
+    button.textContent = "Update Password";
+  }
+});
+
+
+// 30. SETTINGS PAGE
+
+function renderSettings() {
+
+  return `
+    <div class="page-toolbar">
+      <div>
+        <h3>Settings</h3>
+        <p>SmartHire workspace information.</p>
+      </div>
+    </div>
+
+    <div class="settings-card">
+      <h3>SmartHire Recruitment Portal</h3>
+      <p>Version: 3.0</p>
+      <p>Account: ${escapeHTML(currentUser?.email || "")}</p>
+      <p>Project status: Connected to Supabase</p>
+      <p>Data storage: Supabase Database</p>
+      <p>Security: Row Level Security enabled</p>
+      <p>Dashboard: Recruitment Analytics Enabled</p>
+    </div>
+  `;
+}
+
+
+// 31. NAVIGATION
+
+function showPage(page) {
+
+  if (
+    page !== "dashboard" &&
+    page !== "profile" &&
+    page !== "settings" &&
+    page !== "notifications" &&
+    !settings[page]
+  ) return;
+
+  currentPage = page;
+
+  searchText = "";
+  statusFilter = "all";
+  sortOrder = "az";
+
+  const titles = {
+    dashboard: "Dashboard",
+    candidates: "Candidates",
+    jobs: "Jobs",
+    applications: "Applications",
+    interviews: "Interviews",
+    settings: "Settings",
+    profile: "My Profile",
+    notifications: "Notifications"
+  };
+
+  pageTitle.textContent = titles[page];
+
+  document.querySelectorAll(".nav-link").forEach(button => {
+
+    button.classList.toggle(
+      "active",
+      button.dataset.page === page
+    );
+
+  });
+
+  if (page === "dashboard") {
+
+    pageContent.innerHTML = renderDashboard();
+
+  } else if (settings[page]) {
+
+    pageContent.innerHTML = renderManagementPage(page);
+
+  } else if (page === "profile") {
+
+    pageContent.innerHTML = renderProfile();
+
+  } else if (page === "notifications") {
+
+    pageContent.innerHTML = renderNotifications();
+
+  } else {
+
+    pageContent.innerHTML = renderSettings();
+  }
+
+  closeSidebar();
+}
+
+
+// 32. INPUT HELPERS
+
+function askValue(label, oldValue = "") {
+
+  const value = prompt(label, oldValue ?? "");
+
+  if (value === null) return null;
+
+  if (!value.trim()) {
+    alert("Please enter " + label);
+    return null;
+  }
+
+  return value.trim();
+}
+
+
+function chooseRecord(
+  items,
+  label,
+  displayFunction,
+  existingId = null
+) {
+
+  if (!items.length) {
+    alert("Please add " + label + " first.");
+    return null;
+  }
+
+  const options = items.map((item, index) =>
+    `${index + 1}. ${displayFunction(item)}`
+  ).join("\n");
+
+  const currentIndex = items.findIndex(
+    item => item.id === existingId
+  );
+
+  const answer = prompt(
+    `Choose ${label} by entering its number:\n\n${options}`,
+    currentIndex >= 0 ? String(currentIndex + 1) : "1"
+  );
+
+  if (answer === null) return null;
+
+  const index = Number(answer) - 1;
+
+  if (
+    !Number.isInteger(index) ||
+    index < 0 ||
+    index >= items.length
+  ) {
+    alert("Invalid selection.");
+    return null;
+  }
+
+  return items[index];
+}
+
+
+// 33. SAVE TO DATABASE + NOTIFICATIONS
+
+async function saveToDatabase(table, payload, id = null) {
+
+  try {
+
+    let result;
+
+    if (id) {
+
+      result = await db
+        .from(table)
+        .update(payload)
+        .eq("id", id)
+        .select();
+
+    } else {
+
+      result = await db
+        .from(table)
+        .insert(payload)
+        .select();
+    }
+
+    if (result.error) throw result.error;
+
+    if (!id && result.data && result.data.length > 0) {
+
+      const record = result.data[0];
+
+      if (table === "candidates") {
+
+        await createNotification(
+          "New Candidate Added",
+          "Candidate " + record.name + " was added successfully.",
+          "candidate"
+        );
+      }
+
+      if (table === "jobs") {
+
+        await createNotification(
+          "New Job Added",
+          "Job " + record.title + " was added successfully.",
+          "job"
+        );
+      }
+
+      if (table === "applications") {
+
+        await createNotification(
+          "New Application Added",
+          "A new application has been added successfully.",
+          "application"
+        );
+      }
+    }
+
+    alert(
+      id
+        ? "Record updated successfully!"
+        : "Record added successfully!"
+    );
+
+    await loadData();
+
+    showPage(currentPage);
+
+  } catch (error) {
+
+    alert("Database save error: " + error.message);
+  }
+}
+
+
+// 34. CANDIDATE
+
+async function saveCandidate(record = null) {
+
+  const name = askValue("Candidate name:", record?.name);
+  if (name === null) return;
+
+  const email = askValue("Email address:", record?.email);
+  if (email === null) return;
+
+  const skills = askValue("Skills:", record?.skills);
+  if (skills === null) return;
+
+  const status = askValue(
+    "Status (Pending, Shortlisted, Selected, Rejected):",
+    record?.status || "Pending"
+  );
+
+  if (status === null) return;
+
+  await saveToDatabase("candidates", {
+    name,
+    email,
+    skills,
+    status
+  }, record?.id);
+}
+
+
+// 35. JOB
+
+async function saveJob(record = null) {
+
+  const title = askValue("Job title:", record?.title);
+  if (title === null) return;
+
+  const company = askValue(
+    "Company / Department:",
+    record?.company
+  );
+
+  if (company === null) return;
+
+  const location = askValue("Location:", record?.location);
+  if (location === null) return;
+
+  const status = askValue(
+    "Status (Active or Closed):",
+    record?.status || "Active"
+  );
+
+  if (status === null) return;
+
+  await saveToDatabase("jobs", {
+    title,
+    company,
+    location,
+    status
+  }, record?.id);
+}
+
+
+// 36. APPLICATION
+
+async function saveApplication(record = null) {
+
+  const candidate = chooseRecord(
+    data.candidates,
+    "candidate",
+    item => item.name,
+    record?.candidate_id
+  );
+
+  if (!candidate) return;
+
+  const job = chooseRecord(
+    data.jobs,
+    "job",
+    item => item.title,
+    record?.job_id
+  );
+
+  if (!job) return;
+
+  const date = askValue(
+    "Application date (YYYY-MM-DD):",
+    getDateInputValue(record?.applied_at) || getToday()
+  );
+
+  if (date === null) return;
+
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    alert("Enter date in YYYY-MM-DD format.");
+    return;
+  }
+
+  const status = askValue(
+    "Status (Pending, Shortlisted, Selected, Rejected):",
+    record?.status || "Pending"
+  );
+
+  if (status === null) return;
+
+  await saveToDatabase("applications", {
+    candidate_id: candidate.id,
+    job_id: job.id,
+    applied_at: new Date(date + "T12:00:00").toISOString(),
+    status
+  }, record?.id);
+}
+
+
+// 37. INTERVIEW
+
+async function saveInterview(record = null) {
+
+  const application = chooseRecord(
+    data.applications,
+    "application",
+    item => {
+      const details = getApplicationDetails(item.id);
+
+      return details.candidate + " - " + details.job;
+    },
+    record?.application_id
+  );
+
+  if (!application) return;
+
+  const date = askValue(
+    "Interview date (YYYY-MM-DD):",
+    getDateInputValue(record?.interview_date) || getToday()
+  );
+
+  if (date === null) return;
+
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    alert("Enter date in YYYY-MM-DD format.");
+    return;
+  }
+
+  const mode = askValue(
+    "Mode (Online or Offline):",
+    record?.interview_type || "Online"
+  );
+
+  if (mode === null) return;
+
+  const status = askValue(
+    "Status (Scheduled, Completed, Cancelled):",
+    record?.status || "Scheduled"
+  );
+
+  if (status === null) return;
+
+  const notes = prompt(
+    "Interview notes (optional):",
+    record?.notes || ""
+  );
+
+  if (notes === null) return;
+
+  await saveToDatabase("interviews", {
+    application_id: application.id,
+    interview_date: new Date(date + "T12:00:00").toISOString(),
+    interview_type: mode,
+    status,
+    notes: notes.trim()
+  }, record?.id);
+}
+
+
+// 38. ADD / EDIT RECORD
+
+async function saveRecord(page, recordId = null) {
+
+  const record = recordId
+    ? data[page].find(item => item.id === recordId)
+    : null;
+
+  if (recordId && !record) {
+    alert("Record not found.");
+    return;
+  }
+
+  if (page === "candidates") {
+    await saveCandidate(record);
+  }
+
+  if (page === "jobs") {
+    await saveJob(record);
+  }
+
+  if (page === "applications") {
+    await saveApplication(record);
+  }
+
+  if (page === "interviews") {
+    await saveInterview(record);
+  }
+}
+
+
+// 39. DELETE RECORD
+
+async function deleteRecord(page, id) {
+
+  if (!confirm("Are you sure you want to delete this record?")) {
+    return;
+  }
+
+  try {
+
+    const { error } = await db
+      .from(page)
+      .delete()
+      .eq("id", id);
+
+    if (error) throw error;
+
+    alert("Record deleted successfully!");
+
+    await loadData();
+
+    showPage(currentPage);
+
+  } catch (error) {
+
+    alert("Delete error: " + error.message);
+  }
+}
+
+
+// 40. SIDEBAR NAVIGATION
+
+document.querySelectorAll(".nav-link").forEach(button => {
+
+  button.addEventListener("click", () => {
+    showPage(button.dataset.page);
+  });
+
+});
+
+
+// 41. PAGE ACTIONS
+
+pageContent.addEventListener("click", async event => {
+
+  const gotoButton = event.target.closest("[data-goto]");
+
+  if (gotoButton) {
+    showPage(gotoButton.dataset.goto);
+    return;
+  }
+
+  const actionButton = event.target.closest("[data-action]");
+
+  if (!actionButton) return;
+
+  const action = actionButton.dataset.action;
+
+  if (action === "mark-read") {
+    await markNotificationRead(actionButton.dataset.id);
+    return;
+  }
+
+  if (action === "mark-all-read") {
+    await markAllNotificationsRead();
+    return;
+  }
+
+  if (action === "refresh-notifications") {
+    await loadNotifications();
+    showPage("notifications");
+    return;
+  }
+
+  if (action === "retry") {
+    await loadData();
+    showPage("dashboard");
+    return;
+  }
+
+  if (!settings[currentPage]) return;
+
+  const recordId = actionButton.dataset.id;
+
+  if (action === "add") {
+    await saveRecord(currentPage);
+  }
+
+  if (action === "edit") {
+    await saveRecord(currentPage, recordId);
+  }
+
+  if (action === "delete") {
+    await deleteRecord(currentPage, recordId);
+  }
+
+});
+
+
+// 42. ADVANCED SEARCH
+
+pageContent.addEventListener("input", event => {
+
+  if (event.target.id !== "searchInput") return;
+
+  const cursorPosition = event.target.selectionStart;
+
+  searchText = event.target.value;
+
+  pageContent.innerHTML =
+    renderManagementPage(currentPage);
+
+  const newInput =
+    document.getElementById("searchInput");
+
+  if (newInput) {
+
+    newInput.focus();
+
+    newInput.setSelectionRange(
+      cursorPosition,
+      cursorPosition
+    );
+  }
+});
+
+
+// 43. FILTER + SORT CHANGE EVENTS
+
+pageContent.addEventListener("change", event => {
+
+  if (event.target.id === "statusFilter") {
+
+    statusFilter = event.target.value;
+
+    pageContent.innerHTML =
+      renderManagementPage(currentPage);
+
+    return;
+  }
+
+  if (event.target.id === "sortOrder") {
+
+    sortOrder = event.target.value;
+
+    pageContent.innerHTML =
+      renderManagementPage(currentPage);
+
+    return;
+  }
+
+});
+
+
+// 44. MOBILE SIDEBAR
+
+function closeSidebar() {
+  sidebar.classList.remove("open");
+  sidebarOverlay.classList.remove("show");
+}
+
+menuToggle.addEventListener("click", () => {
+  sidebar.classList.toggle("open");
+  sidebarOverlay.classList.toggle("show");
+});
+
+sidebarOverlay.addEventListener("click", closeSidebar);
+
+
+// 45. START APP
+
+createNotificationBell();
+
+checkLogin();
+
+console.log("SmartHire Day 17 is running!");
